@@ -333,6 +333,18 @@
   .total-row{display:flex;justify-content:space-between;font-weight:800;font-size:1.1rem}
   .total-row .price{font-size:1.35rem}
   .drawer footer p{margin:0;color:var(--muted);font-size:.8rem;line-height:1.7}
+  .order-form{display:flex;flex-direction:column;gap:8px}
+  .order-form input,.order-form textarea{
+    width:100%;border:2px solid var(--line);background:var(--card);color:var(--ink);
+    border-radius:12px;padding:10px 12px;font-family:inherit;font-size:.92rem;
+  }
+  .order-form textarea{resize:vertical;min-height:56px}
+  .order-form input:focus,.order-form textarea:focus{outline:2px solid var(--yellow);border-color:var(--yellow)}
+  .order-status{font-size:.85rem;font-weight:700;line-height:1.6;min-height:0}
+  .order-status.success{color:#1d9e57}
+  .order-status.saving{color:var(--muted)}
+  .order-status.fallback{color:#9a6b00}
+  @media (prefers-color-scheme: dark){ .order-status.fallback{color:var(--yellow-soft)} }
   .toast{
     position:fixed;bottom:88px;left:50%;transform:translate(-50%,20px);z-index:90;
     background:var(--ink);color:#fff;padding:10px 20px;border-radius:999px;font-weight:800;font-size:.9rem;
@@ -467,8 +479,14 @@
   </header>
   <div class="lines" id="cartLines" data-lenis-prevent></div>
   <footer>
+    <div class="order-form">
+      <input type="text" id="customerName" placeholder="اسمك" autocomplete="name" />
+      <input type="tel" id="customerPhone" placeholder="رقم موبايلك" autocomplete="tel" dir="rtl" />
+      <textarea id="customerNotes" placeholder="عنوانك أو أي ملاحظات على الطلب (اختياري)"></textarea>
+      <div class="order-status" id="orderStatus" role="status" aria-live="polite"></div>
+    </div>
     <div class="total-row"><span>الإجمالي</span><span class="price" id="cartTotal">0 <small>ج.م</small></span></div>
-    <p>سعر التوصيل بيتم تأكيده معاك على واتساب حسب عنوانك في بنها.</p>
+    <p>سعر التوصيل بيتم تأكيده معاك على واتساب حسب عنوانك في بنها. طلبك هيتسجل عندنا وهيكمل على واتساب للتأكيد.</p>
     <button class="btn btn-red" id="checkoutWa" type="button" style="width:100%">تأكيد الطلب على واتساب</button>
     <a class="btn btn-ghost" href="tel:+201213388836" style="width:100%">أو اطلب على الهوت لاين 01213388836</a>
   </footer>
@@ -479,6 +497,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/ScrollTrigger.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/lenis@1.1.18/dist/lenis.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
 <script>
 var MENU = [
   { id:"italian", name:"بيتزا إيطالي", note:"العجينة الإيطالية الكلاسيكية بصوص استودا والموتزاريلا", items:[
@@ -701,13 +720,83 @@ document.getElementById("cartFab").addEventListener("click", openCart);
 document.getElementById("closeCart").addEventListener("click", closeCart);
 document.getElementById("drawerVeil").addEventListener("click", closeCart);
 
-document.getElementById("checkoutWa").addEventListener("click", function(){
+/* ===== Supabase — save orders to public.orders ===== */
+var SUPABASE_URL = "https://yycntneluzlkhnxpqwvd.supabase.co";
+var SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inl5Y250bmVsdXpsa2hueHBxd3ZkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYwNzM0OTIsImV4cCI6MjExMTY0OTQ5Mn0.ygDEUXLTE0PP0XZJfavsWnMrsnmE1C6cxPeZtMlSSns";
+var _supabaseClient = null;
+function getSupabaseClient(){
+  if(_supabaseClient) return _supabaseClient;
+  try{
+    if(window.supabase && window.supabase.createClient){
+      _supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    }
+  }catch(e){ console.warn("Supabase init failed", e); }
+  return _supabaseClient;
+}
+function setOrderStatus(text, kind){
+  var el = document.getElementById("orderStatus");
+  if(!el) return;
+  el.textContent = text || "";
+  el.className = "order-status" + (kind ? " " + kind : "");
+}
+
+document.getElementById("checkoutWa").addEventListener("click", async function(){
+  var btn = this;
   var keys = Object.keys(cart);
   if(!keys.length){ showToast("السلة فاضية — اختار صنف الأول"); return; }
   var t = cartTotals();
+  var customerName = (document.getElementById("customerName").value || "").trim() || null;
+  var customerPhone = (document.getElementById("customerPhone").value || "").trim() || null;
+  var notes = (document.getElementById("customerNotes").value || "").trim() || null;
+
+  var itemsArray = keys.map(function(k){ var l = cart[k]; return { name: l.n, price: l.p, qty: l.q }; });
   var lines = keys.map(function(k){ var l = cart[k]; return "• " + l.n + " × " + l.q + " = " + (l.p*l.q) + " ج.م"; });
-  var msg = "طلب جديد — استودا فرع بنها\n————————\n" + lines.join("\n") + "\n————————\nالإجمالي: " + t.total + " ج.م\n(سعر التوصيل يتأكد حسب العنوان)";
-  window.open("https://wa.me/201213388836?text=" + encodeURIComponent(msg), "_blank");
+  var msgParts = ["طلب جديد — استودا فرع بنها", "————————"];
+  if(customerName) msgParts.push("الاسم: " + customerName);
+  if(customerPhone) msgParts.push("الموبايل: " + customerPhone);
+  msgParts = msgParts.concat(lines);
+  msgParts.push("————————");
+  msgParts.push("الإجمالي: " + t.total + " ج.م");
+  if(notes) msgParts.push("ملاحظات: " + notes);
+  msgParts.push("(سعر التوصيل يتأكد حسب العنوان)");
+  var waUrl = "https://wa.me/201213388836?text=" + encodeURIComponent(msgParts.join("\n"));
+
+  var originalText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "جاري تسجيل الطلب…";
+  setOrderStatus("جاري تسجيل طلبك…", "saving");
+
+  var saved = false;
+  try{
+    var client = getSupabaseClient();
+    if(!client) throw new Error("Supabase client unavailable");
+    var res = await client.from("orders").insert({
+      customer_name: customerName,
+      customer_phone: customerPhone,
+      items: itemsArray,
+      total: t.total,
+      notes: notes,
+      status: "new",
+      source: "website"
+    });
+    if(res && res.error) throw res.error;
+    saved = true;
+  }catch(err){
+    console.warn("Supabase order save failed, continuing to WhatsApp", err);
+    saved = false;
+  }
+
+  if(saved){
+    setOrderStatus("✓ تم تسجيل طلبك بنجاح — جاري تحويلك لواتساب للتأكيد…", "success");
+    showToast("تم تسجيل طلبك ✓");
+  }else{
+    setOrderStatus("طلبك جاهز — أكمل تأكيده على واتساب وهنستلمه هناك.", "fallback");
+    showToast("جاري فتح واتساب لتأكيد الطلب");
+  }
+
+  btn.disabled = false;
+  btn.textContent = originalText;
+  window.open(waUrl, "_blank");
 });
 
 function filterMenu(q){
